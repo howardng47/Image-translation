@@ -1,0 +1,2 @@
+epoch,loss_G,loss_D,psnr,ssim,mae,fid
+1,25.65458806355794,0.5684073368708292,,,,
