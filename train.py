@@ -1,6 +1,6 @@
 import argparse
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import torch
 from torch.utils.data import DataLoader
@@ -89,6 +89,56 @@ def validate(
     return metrics
 
 
+def save_checkpoint(
+    netG: UNetGenerator,
+    netD: PatchDiscriminator,
+    optimizer_G,
+    optimizer_D,
+    scaler: torch.amp.GradScaler,
+    epoch: int,
+    checkpoints: Path,
+) -> None:
+    """保存训练检查点"""
+    checkpoint = {
+        "epoch": epoch,
+        "netG_state_dict": netG.state_dict(),
+        "netD_state_dict": netD.state_dict(),
+        "optimizer_G_state_dict": optimizer_G.state_dict(),
+        "optimizer_D_state_dict": optimizer_D.state_dict(),
+        "scaler_state_dict": scaler.state_dict(),
+    }
+    checkpoint_path = checkpoints / "latest_checkpoint.pth"
+    torch.save(checkpoint, checkpoint_path)
+    print(f"Checkpoint saved at epoch {epoch}")
+
+
+def load_checkpoint(
+    checkpoints: Path,
+    netG: UNetGenerator,
+    netD: PatchDiscriminator,
+    optimizer_G,
+    optimizer_D,
+    scaler: torch.amp.GradScaler,
+    device: torch.device,
+) -> int:
+    """加载最新的检查点，返回起始 epoch"""
+    checkpoint_path = checkpoints / "latest_checkpoint.pth"
+    if not checkpoint_path.exists():
+        print("No checkpoint found. Starting training from scratch.")
+        return 1
+
+    checkpoint = torch.load(checkpoint_path, map_location=device)
+    netG.load_state_dict(checkpoint["netG_state_dict"])
+    netD.load_state_dict(checkpoint["netD_state_dict"])
+    optimizer_G.load_state_dict(checkpoint["optimizer_G_state_dict"])
+    optimizer_D.load_state_dict(checkpoint["optimizer_D_state_dict"])
+    scaler.load_state_dict(checkpoint["scaler_state_dict"])
+    
+    start_epoch = checkpoint["epoch"] + 1
+    print(f"Checkpoint loaded. Resuming training from epoch {start_epoch}")
+    return start_epoch
+
+
 def train():
     args = parse_args()
     set_seed(args.seed)
@@ -113,7 +163,10 @@ def train():
     checkpoints.mkdir(parents=True, exist_ok=True)
     results_root.mkdir(parents=True, exist_ok=True)
 
-    for epoch in range(1, args.epochs + 1):
+    # 加载检查点并获取起始 epoch
+    start_epoch = load_checkpoint(checkpoints, netG, netD, optimizer_G, optimizer_D, scaler, device)
+
+    for epoch in range(start_epoch, args.epochs + 1):
         netG.train()
         netD.train()
         loss_G_running = 0.0
@@ -164,6 +217,9 @@ def train():
         if epoch % args.save_freq == 0 or epoch == args.epochs:
             torch.save(netG.state_dict(), checkpoints / f"netG_epoch_{epoch:03d}.pth")
             torch.save(netD.state_dict(), checkpoints / f"netD_epoch_{epoch:03d}.pth")
+
+        # 保存每个 epoch 的检查点用于断点续训
+        save_checkpoint(netG, netD, optimizer_G, optimizer_D, scaler, epoch, checkpoints)
 
         row = [epoch, avg_loss_G, avg_loss_D, metrics.get("psnr", ""), metrics.get("ssim", ""), metrics.get("mae", ""), metrics.get("fid", "")]
         write_csv_row(logs_path, row, header=["epoch", "loss_G", "loss_D", "psnr", "ssim", "mae", "fid"])
